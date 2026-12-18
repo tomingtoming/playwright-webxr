@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Documentation
+
+- Checked against IWER 2.9.2, the version new installs of `^2.3.0` resolve to: the full suite passes. CI now runs IWER 2.3.0 and 2.9.2.
+- Newer IWER dispatches `select` on release (WebXR order) instead of on press. Tests that wait for `select` while `hold()` keeps the trigger down depend on the IWER version.
+- README and `llms.txt` say where this package fits next to Meta's `@iwer/extension-bridge` MCP server.
+
 ## 0.7.0 — 2026-11-07
 
 ### Added

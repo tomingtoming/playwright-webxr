@@ -13,6 +13,15 @@ First real-world catch on day one: a billboard shader that follows head-roll —
 
 For coding agents, [`llms.txt`](llms.txt) (also in the npm package) summarises the API and the mistakes earlier users made.
 
+## Where it fits
+
+This package is for **repeatable tests**: a Playwright fixture that enters VR
+headlessly, drives input frame by frame and asserts, in CI or locally. To let a
+coding agent poke at a live page interactively through the Immersive Web Emulator
+browser extension, Meta's own [`@iwer/extension-bridge`](https://www.npmjs.com/package/@iwer/extension-bridge)
+(an MCP server) is the tool. The two combine well: explore with the bridge, then
+pin what you found in a test here.
+
 ## Why
 
 Every project that tests WebXR in CI today hand-rolls the same glue (Babylon.js, VTK, elizaOS all built private variants). This package aims to be the turnkey version: install, import, write a test.
@@ -465,7 +474,7 @@ app that sizes its canvas to the Playwright viewport at device scale factor 1:
 | Mono (default) | 1280 × 960 | 1280 × 960 | 0 × 960 | 0 m |
 | Stereo | 2560 × 960 | 1280 × 960 | 1280 × 960 | 0.064 m |
 
-IWER 2.3.0/2.4.0 returns **two views even in mono**, with a zero-width right
+IWER 2.3.0 through 2.9.2 returns **two views even in mono**, with a zero-width right
 viewport. `views.length` is not the number of rendered eyes. Turning on stereo
 while keeping a 1280 × 960 total canvas gives each eye 640 × 960.
 
@@ -659,15 +668,16 @@ PW_CHANNEL=chrome XR_GPU=hardware npm test # installed Chrome; inspect GPU diagn
 The fixture tests use a local routed WebXR page, with no app server or headset.
 They cover lifecycle/re-entry, rejection and entry failures, mono/stereo
 viewports, diagnostics and canvas capture. GitHub Actions runs the suite with
-IWER 2.3.0 and 2.4.0. Optional app integration tests require `CAELUM_URL` or
+IWER 2.3.0 and 2.9.2. Optional app integration tests require `CAELUM_URL` or
 `STAGING_URL`; they are skipped in the default suite.
 
 ## Gotchas learned the hard way
 
+- **The `select` event moved to the release in newer IWER.** IWER 2.3.0 dispatches `select` together with `selectstart` when the trigger goes down; IWER 2.9.2 follows the WebXR order (`selectstart` on press, `select` then `selectend` on release). `pressButton()` covers both, but a test that waits for `select` while `hold()` keeps the trigger down passes or hangs depending on the IWER version. Wait for `selectstart` instead, or release first.
 - **Request `xr` before the first `page.goto()`.** Fixtures are lazy: the runtime is installed with `page.addInitScript()` when `xr` is first requested, which only affects documents loaded afterwards. A `beforeEach(({ page }) => page.goto(...))` that does not take `xr` loads the page without the runtime. Write `test.beforeEach(async ({ page, xr }) => ...)`. Helpers now say so when the runtime is missing.
 - **`forceInstall` is mandatory in headless Chromium**: it exposes a stub `navigator.xr` that always answers "not supported", and IWER ≥2.3 politely refuses to clobber anything that looks like a native runtime. The fixture passes `{ forceInstall: true }` for you.
 - **`--use-angle=vulkan` unlocks a real GPU *and* OVR_multiview2 in headless Chromium** (verified on AMD Radeon 780M via RADV; even SwiftShader's Vulkan backend exposes multiview, unlike its GL backend). Apps whose VR path gates on multiview (single-pass stereo) only work with this backend.
-- **IWER 2.3.0 `polyfillLayers` ordering bug**: `installRuntime` instantiates `WebXRLayerPolyfill` *and then* overwrites the global `XRWebGLBinding` with its own class — so `binding.createProjectionLayer` is missing and layers-dependent apps fall back or die. Workaround: `installRuntime({ forceInstall: true })` **without** `polyfillLayers`, then re-apply `new WebXRLayersPolyfill()` (from `webxr-layers-polyfill`) *after* install. Also add `'layers'` to the device profile's `supportedFeatures` so sessions grant the optional feature. (Both worth upstream issues.)
+- **IWER 2.3.0 `polyfillLayers` ordering bug**: `installRuntime` instantiates `WebXRLayerPolyfill` *and then* overwrites the global `XRWebGLBinding` with its own class — so `binding.createProjectionLayer` is missing and layers-dependent apps fall back or die. Workaround: `installRuntime({ forceInstall: true })` **without** `polyfillLayers`, then re-apply `new WebXRLayersPolyfill()` (from `webxr-layers-polyfill`) *after* install. Also add `'layers'` to the device profile's `supportedFeatures` so sessions grant the optional feature. (Both worth upstream issues.) Seen with IWER 2.3.0 and not rechecked on later versions.
 - Layer composition under the polyfill does not reach the visible canvas — don't screenshot the canvas to verify quad-layer content; read the layer texture / app-side FBO hooks instead.
 - `stereoEnabled = false` + `ipd = 0` renders mono — screenshots become one judgeable image instead of a stereo pair.
 - Two CLI-roundtrip clicks are too slow to register as `dblclick`; dispatch real events or use element-targeted actions.

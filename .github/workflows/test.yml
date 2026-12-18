@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        iwer: ['2.3.0', '2.4.0']
+        iwer: ['2.3.0', '2.9.2']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

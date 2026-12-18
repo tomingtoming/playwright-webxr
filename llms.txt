@@ -2,6 +2,8 @@
 
 > Playwright fixture that runs WebXR (`immersive-vr`) apps in headless Chromium and CI with Meta's IWER emulator. No headset. Tests enter VR through the app's own button, then drive the headset, controllers, buttons, thumbsticks, grabs and disconnects frame-synchronously. They read diagnostics, haptics and projections back.
 
+Use it for repeatable Playwright tests (headless, CI). For an agent driving a live page interactively through the Immersive Web Emulator extension, use Meta's `@iwer/extension-bridge` MCP server instead; pin what you find there in a test here.
+
 Install: `npm i -D playwright-webxr @playwright/test`. Import `test` and `expect` from `playwright-webxr` instead of `@playwright/test`; the `xr` fixture is added. Full documentation: README.md in this package or https://github.com/tomingtoming/playwright-webxr. Coordinates are IWER tracking space, metres. Quaternions are `[x, y, z, w]`. Hands are `'left' | 'right'`.
 
 ## Minimal test
@@ -41,6 +43,7 @@ test('grab and move', async ({ page, xr }) => {
 - Request `xr` before the first `page.goto()`. A `beforeEach(({ page }) => page.goto(...))` without `xr` loads the page without the emulator. Helpers then throw an error that explains this.
 - Do not write `globalThis.__xrDevice` directly. IWER applies a button value only at the start of the next XR frame and keeps only the last value written. A press and release between two frames are lost. Every helper above waits for XR frames and is safe on slow machines. Use `sequence()` for custom timing.
 - `setControllerPose()` places the target ray. The grip is about 5 cm away and pitched about 45° on Quest profiles, and it rotates with the hand. Use `setGripPose()` or `drag({ space: 'grip' })` for grabbing. With `space: 'grip'`, quaternions are grip orientations; when omitted, the target ray's orientation is kept.
+- The `select` event fires on press in IWER 2.3.0 but on release in IWER 2.9.2 (WebXR order). While `hold()` keeps the trigger down, wait for `selectstart`, not `select`.
 - `drag()` holds the end pose for 2 frames before releasing (`settleFrames`), for apps that follow the hand one frame late.
 - Read app state in one `page.evaluate()` per snapshot. Several evaluations can straddle XR frames.
 - A recorder running concurrently with `sequence()` must catch exceptions inside its XR frame callback and reject. IWER only logs them, so the promise otherwise never settles and the test hangs until its timeout.
