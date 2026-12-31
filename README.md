@@ -107,6 +107,7 @@ extensions may differ from a hardware GPU.
 - `xr.disconnect(hand)` / `xr.reconnect(hand)` — controller sleep or tracking loss; resolves after the session's input sources changed.
 - `xr.haptics(hand?, { after? })` / `xr.hapticsCursor()` — haptic pulses the app requested: `[{ sequence, hand, actuator, value, duration, t }]`.
 - `xr.projectPoint(point, { eye?, space?, size?, device? })` — where a point lands in the view, in degrees, and in a headset's field of view; see below.
+- `xr.benchmark({ frames?, warmupFrames?, timeout?, sessionId?, budget? })` — sample a stereo XR scene and enforce [Quest 3S performance budgets](#quest-3s-performance-budgets).
 - `xr.diagnostics({ canvas?, timeout? })` — runtime, current session, render state, input sources, selected canvas and GPU; see below.
 - `xr.screenshot(path, { canvas?, timeout?, metadata?, device? })` — PNG canvas capture; see below.
 - `xr.attachCapture(testInfo, name, { canvas?, timeout?, device? })` — PNG and JSON sidecar, both attached to the report; see below.
@@ -118,7 +119,8 @@ Fixture options (set with `test.use()` or Playwright config `use`):
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `xrDeviceName` | `'metaQuest3'` | IWER device profile |
-| `xrStereoEnabled` | `false` | Mono or side-by-side stereo |
+| `xrStereoEnabled` | `false` | Mono or side-by-side stereo. Defaults to true for performance tests. |
+| `xrPerformanceProfile` | `null` | `'quest3s'` for built-in Three.js limits or a parsed Quest 3S calibration |
 | `xrIpd` | `null` | Eye separation in meters; `null` selects 0 for mono and 0.064 for stereo. Explicit non-negative values, including 0, are preserved. |
 
 ### Entry, exit and re-entry
@@ -500,6 +502,389 @@ test('inspect stereo dimensions', async ({ page, xr }) => {
   }
 });
 ```
+
+### Quest 3S performance budgets
+
+Opt in **before navigation**. `xrPerformanceProfile: 'quest3s'` enables
+a 72 Hz reference budget of **719 draws and 734,008 triangles per frame**
+across both eyes. For Three.js WebGLRenderer it also checks
+[skinning and shadow work](#skinning-and-shadow-budgets) and reports
+[remaining capacity](#remaining-capacity-for-threejs).
+`benchmark()` checks the maximum of each available count automatically.
+A violation throws with all exceeded limits and the
+summary in `error.result`. Ordinary tests do not install the instrumentation.
+
+```js
+import { test } from 'playwright-webxr';
+
+test.use({ xrPerformanceProfile: 'quest3s' });
+
+test('busy view stays within our budget', async ({ page, xr }) => {
+  await page.goto('http://localhost:5173/');
+  await xr.enterVR();
+  // Wait for the assets and move to a reproducible, expensive view here.
+  const result = await xr.benchmark({
+    warmupFrames: 30, frames: 120,
+  });
+  console.log(result.drawCalls.max, result.triangles.max, result.cpuTime.p95);
+  if (result.skinnedVertices) {
+    console.log(result.skinnedVertices.max, result.shadowDrawCalls.max,
+      result.shadowTriangles.max, result.shadowMapPixels.max);
+  }
+});
+```
+
+The profile uses IWER's `metaQuest3` in stereo, defaults to 63 mm IPD and
+sets the initial nominal rate to 72 Hz. The preset checks counts at any
+viewport. Use `viewport: { width: 3360, height: 1760 }, deviceScaleFactor: 1`
+to match the reference. Pin the GPU backend and scene for comparisons.
+`xr.diagnostics()` reports the actual backend. Override individual limits
+with `xr.benchmark({ budget: { drawCalls: 150 } })`. This keeps the triangle
+limit. Use `quest3sBudget('quest3s', { headroom: 0.4 })` for a wider margin.
+
+#### How the reference budget was measured
+
+One USB-connected Quest 3S ran Three.js 0.183.2 in Quest Browser 158
+at 72 Hz (WebGL 2, stereo XRProjectionLayer, 3360 × 1760, no MSAA,
+fixed foveation 0). The scene animates individual spheres and tori in
+front of a wall and floor. It uses eight shared standard materials, color
+and normal maps, hemisphere, directional and moving point lights, and
+one transparent mesh in eight. It has no shadows or post-processing.
+The gallery keeps projected coverage roughly constant as mesh count rises.
+
+| Triangles per mesh | Last count passing all three orders | Stereo draws / triangles | Next count | Passes there |
+| ---: | ---: | ---: | ---: | ---: |
+| 256 | 512 | 1,028 / 262,152 | 576 | 1/3 |
+| 1,024 | 512 | 1,028 / 1,048,584 | 576 | 2/3 |
+| 4,096 | 448 | 900 / 3,670,024 | 480 | 0/3 |
+
+After 72 warmup frames each trial records 360 intervals. Both XR timestamps
+and callback arrivals must average at least 71.5 fps, with p95 XR interval
+below 1.5 periods and p95 synchronous update/render time at most one period.
+This tolerates occasional late frames. The 1,024-triangle scene with 512
+meshes averaged 71.97–71.99 fps and had one interval ≥ 20.83 ms in 1,080.
+
+For the preset, use the last consecutive mesh count that passes in both the
+256 and 1,024 groups in ascending, descending and mixed order. Take both
+counts from that **same** 1,024-triangle scene and reserve 30% of each,
+rounding down. The 4,096 group shows how much detail changes the result
+and is outside this preset's triangle range. This is a starting point for
+CI. Recheck your own scene on device, especially for sustained use.
+
+#### Skinning and shadow budgets
+
+The preset and both calibration formats include these provisional per-frame
+limits. A Three.js app needs no extra setup. To tighten two limits, use
+`xr.benchmark({ budget: { skinnedVertices: 200000, shadowMapPixels: 512 * 512 } })`.
+Each key overrides only its own maximum. For example, `shadowDrawCalls: 0`
+rejects a frame that draws even one shadow caster.
+
+| Budget key | Maximum | What is counted in one XR frame |
+| --- | ---: | --- |
+| `skinnedVertices` | 411,714 | Vertices referenced by SkinnedMesh draws, including each eye, instance and shadow draw |
+| `shadowDrawCalls` | 238 | WebGL submissions during shadow rendering |
+| `shadowTriangles` | 243,712 | Submitted triangles in those draws, including instances |
+| `shadowMapPixels` | 1,048,576 | Sum of width × height for each shadow target cleared, including cube faces and VSM blur passes |
+
+Shadow submissions already contribute to `drawCalls` and `triangles`.
+A cached map costs zero on frames without an update. A 512 × 512 point
+light updated on all six faces costs 1,572,864 pixels. The pixel count
+describes updated target area. It excludes receiver shading and overdraw.
+
+For indexed geometry each distinct index in the actual draw range counts
+once per draw. Two draws of a shared geometry count separately. Unindexed
+draws, generated wireframes and GPU-only index buffers use the submitted
+element count. This estimates vertex work. GPU cache behavior and shader
+execution time can vary. Changing the index buffer version invalidates
+the cached count and may increase measured host callback time.
+
+**Evidence.** In the same gallery at 1,024 triangles per mesh, the median
+of three runs at 357 meshes was 72.01 fps with skinning, 71.99 fps with
+shadows and 67.88 fps with both. At 512 meshes, shadows alone reduced
+72.00 fps to 63.01 fps. The test used four influences per vertex, eight
+shared 32-bone skeletons and one 1,024 × 1,024 directional PCF map per frame.
+
+A follow-up used 238 animated casters with both effects and a final
+full-screen triangle. This was the largest whole mesh count inside the
+existing 30%-reserved budget (719 draws, 731,145 triangles). **One**
+360-interval trial averaged 71.99 fps. The limits describe that workload.
+The two eyes and shared shadow pass reference
+`(120 spheres × 592 + 118 tori × 561) × 3 = 411,714` skinned vertices.
+The shadow pass draws `238 × 1,024 = 243,712` triangles. These counts
+come from the scene geometry and pass layout. The trials did not establish
+independent hardware maximums. The calibration probes vary total draws
+and triangles only, so `headroom` adjusts those two limits and leaves
+the four effect limits fixed.
+
+The fixture observes Three.js renderer construction via `__THREE_DEVTOOLS__`
+and counts draws during `renderBufferDirect` and `shadowMap.render`
+(tested with r183). Only observed renderers on the XR base-layer context
+contribute. Custom skinning shaders on ordinary meshes and custom shadow
+pipelines are outside this scope. If no Three.js rendering is observed in
+the sample, all effect results are `null`. Automatic effect checks are skipped
+and any explicit effect budget fails with an explanation. A measured zero
+means the renderer was observed and submitted no work of that kind.
+
+`result.skinnedDrawCalls` reports how many draws used a SkinnedMesh, including
+both eyes and every shadow pass. Instancing multiplies the vertex count while
+the draw still counts once. This statistic helps the adaptive model distinguish
+a few dense meshes from many small ones. It has no separate fixed ceiling.
+
+#### Remaining capacity for Three.js
+
+With the Quest 3S profile above, read `result.remaining` after a benchmark.
+Each value is the **smallest extra amount** available across sampled frames,
+holding the other work in each frame constant. The default check still uses
+the fixed limits above. Its estimate applies those limits and the measured
+workloads below without a second reserve. It is advisory.
+
+To fail a test when a frame exceeds the estimated capacity, use
+
+```js
+const result = await xr.benchmark({ adaptive: true });
+console.log(result.remaining.skinnedVertices, result.remaining.shadowCasters);
+console.log(result.adaptive.limitingFrames); // first frame at each minimum, starting at 1
+```
+
+Adaptive mode replaces the preset ceilings with a per-frame check and
+reserves 30% of every reference count. Use `adaptive: { headroom: 0 }`
+to compare with the original measurements. A calibration report still
+limits total draws and triangles at the chosen reserve. Explicit `budget`
+keys can override those fixed limits, and the adaptive check still applies.
+`result.budget` lists only fixed limits, so it can be empty. Host timing
+checks still use p95.
+
+To plan a change without running a browser, pass one complete stereo frame.
+The two totals include shadows. Omitted effect counters default to zero
+except for `skinnedDrawCalls`, which the helper can estimate.
+
+```js
+import { quest3sRemainingBudget } from 'playwright-webxr';
+
+const frame = {
+  drawCalls: 1156, triangles: 1179656,
+  shadowDrawCalls: 128, shadowTriangles: 131072, shadowMapPixels: 1024 ** 2,
+};
+const plan = quest3sRemainingBudget(frame, { headroom: 0 });
+console.log(plan.fits, plan.remaining.shadowCasters); // true, 64
+```
+
+The helper defaults to 30% reserve. Pass `budget` for additional integer
+count limits. It returns `used`, conditional `limits`, `remaining`, `mix`, `fits`
+and `exceeded`. A null limit means other demands already prevent a fit.
+An over-budget frame has zero remaining capacity. The benchmark records
+`adaptive.failedFrames` and `adaptive.firstFailure` (including the frame
+number and plan) in the result, also available via `error.result`.
+Without observed Three.js rendering, `remaining` and `adaptive` are null
+and explicitly enabling adaptive mode throws.
+
+- `remaining.drawCalls` and `remaining.triangles` describe extra non-shadow
+  work. Shadow increments also consume any fixed limits on frame totals.
+- With a measured skin draw count, `remaining.skinnedVertices` describes
+  more vertices in the existing skinned draws. When adding or converting
+  meshes, pass the new draw counts as well as the new vertex count.
+- `shadowCasters` estimates how many existing static meshes can start
+  casting shadows at one draw and 1,024 triangles each. They share the
+  current updated map or require a first 1,024 × 1,024 update.
+- Treat each allowance separately. To add skinned casters, recompute the
+  proposed frame with all changes together, including skinning in the
+  shadow pass. Never add up the independent allowances.
+
+**Basis of the estimate.** The same Quest 3S gallery at 72 Hz gave these
+results when varying one effect at a time. Each row held the visible scene
+fixed. The last passing step passed three trials.
+
+| Non-shadow draws / triangles | Last passing step | Next tested step |
+| --- | --- | --- |
+| 708 / 2,883,592 | 1,392,960 skinned vertices | 1,462,608 (0/3) |
+| 900 / 917,512 | 448 of 448 casters, 1,024² map | All objects cast |
+| 1,028 / 1,048,584 | 192 of 512 casters, 1,024² map | 224 (1/3) |
+| 644 / 655,368 | 6,912² map, 320 casters | 7,168² (0/3) |
+
+For 448 visible meshes we used 720 intervals per trial. An earlier
+360-interval sweep passed only twice at both zero and 448 casters.
+The other rows used 360 intervals. Additional references include the
+448-mesh high-detail gallery, 512 meshes with a final screen pass, 357
+with skinning and that pass, and the single combined 238-mesh trial above.
+
+The estimate subtracts shadow draws and triangles from the totals, then
+tracks the larger of shadow draws and shadow triangles divided by 1,024.
+It also tracks skinned vertices across all passes and updated map pixels.
+A frame must fit one measured workload or a linear interpolation between
+two, using the same fraction for all five counts. For example, halfway
+between the two caster rows, 964 ordinary draws and 983,048 triangles
+allow an estimated 320 casters before reserve. Interpolation, different
+map layouts and changes in shader cost all need on-device verification.
+
+**Mixing skinning and shadows.** At 352 casters, four skinned objects
+passed all three trials and eight failed all three. Both scenes submitted
+1,060 draws. A nearly fully skinned gallery behaved differently. All 296
+objects could use both effects, and 320 skinned objects could include 264
+casters. These three passing frames provide additional reference points.
+One run at 320 with both effects passed, but 304 passed only twice in
+three trials, so the model keeps the lower reference.
+
+With shadow draws, a second check estimates submission cost from total
+draws and the smaller of the skinned and other draw counts. It interpolates
+the measured p95 times from the 352-caster sweep and scales by total draws.
+This is a heuristic for the gallery's mix of materials, rigs and passes.
+It can reject a partial mix and accept a more homogeneous one. Check each
+proposed scene separately.
+
+```js
+const mixed = {
+  drawCalls: 1060, triangles: 1081352, skinnedDrawCalls: 24, skinnedVertices: 13836,
+  shadowDrawCalls: 352, shadowTriangles: 360448, shadowMapPixels: 1024 ** 2,
+};
+const estimate = quest3sRemainingBudget(mixed, { headroom: 0 });
+console.log(estimate.fits, estimate.mix.maxMinorityDrawCalls); // false, 12
+```
+
+`mix.maxMinorityDrawCalls` bounds the smaller group at the given total.
+`mix.drawLimit` bounds total draws for the given skinned draw count.
+Inactive constraints are `null`. If the helper receives no `skinnedDrawCalls`,
+it estimates one draw per 576.5 skinned vertices (the gallery average),
+capped at total draws, and sets `mix.estimated` to true. In that case the
+vertex allowance stops at the first disallowed mix. Supply the actual
+count for different geometry, instancing or pass layouts.
+
+**Checking the mixed estimate on one Quest 3S.** In the earlier gallery
+sweep, reducing the draw count did not reduce submission time proportionally.
+We used 18 partial mixes at 580, 772 and 964 draws to fit the timing curve.
+Below 1,060 draws the model scales the reference time by
+`(draws / 1060) ** 0.55` at zero reserve. Above that it retains linear
+scaling. The fixed profile and calibration caps stay the same.
+
+We froze both sets of predictions and then tested 20 new configurations
+with 176, 208, 240, 272 or 304 casters. The two checks disagreed on
+eleven configurations. This grid tests the decision boundary.
+It cannot give an accuracy rate for arbitrary applications.
+
+| Submission cost at zero reserve | Agreements | Allowed but failed | Rejected but passed |
+| --- | ---: | ---: | ---: |
+| Linear scaling | 14/20 | 6 | 0 |
+| Revised scaling | 15/20 | 0 | 5 |
+
+All three trials had to pass. Each used 180 warmup frames and 360
+measured intervals at 72 Hz. Both XR and callback clocks had to average
+at least 71.5 fps, p95 XR intervals had to stay below 1.5 frame periods
+and p95 synchronous submission time had to stay within one period.
+
+The revised model rejected five sustainable loads, including 16 and 32
+skinned objects among 272 casters. With the default 30% reserve, it
+admitted only 3 of 20 cases. All three passed.
+The regression tests replay these 20 outcomes separately
+from the 30 earlier configurations. Keep headroom in CI and verify
+critical scenes on hardware. The estimate cannot certify a frame rate.
+
+#### Calibrate on a physical Quest 3S
+
+From this repository, connect one Quest 3S over USB, enable developer mode,
+authorize ADB and choose a new output filename in an existing directory.
+
+```sh
+mkdir -p out
+npm run calibrate:quest3s -- out/quest3s-three.json --adb --three
+```
+
+The gallery takes about six minutes. The repository pins Three.js as a dev
+dependency. For an installed package, install `three@0.183.2` in your project
+and run `node node_modules/playwright-webxr/scripts/device-perf/server.mjs quest3s-three.json --adb --three`.
+Omit `--three` to run the short independent grid tests without Three.js.
+The optional `--adb` checks the USB model, forwards a free loopback port,
+opens the probe in Quest Browser and removes the forwarding on Ctrl+C.
+Without it, forward the printed port with `adb reverse tcp:PORT tcp:PORT`
+and open the printed localhost URL yourself. Confirm the model yourself in
+this mode. Quest 3 and 3S can share a browser user agent.
+
+Press **Start on Quest 3S**. When the probe tab is focused, F8 also starts it
+(e.g. `adb -d shell input keyevent KEYCODE_F8` with one USB headset). Quest
+Browser may ask for permission to enter VR. Stay seated and keep the headset awake until
+VR exits and the page says **Saved**. Stop the server with Ctrl+C. It only
+listens on loopback, uses a random path and refuses to overwrite a file.
+The versioned JSON records raw timings, framebuffer size, browser, renderer
+when available and measurement date. Review it before sharing. IWER captures,
+incomplete stages and an unstable baseline are rejected. Repeat after major
+OS/browser changes and compare several captures before adopting limits.
+
+Use a parsed capture to derive the total draw and triangle limits on your headset.
+
+```js
+import { readFileSync } from 'node:fs';
+import { quest3sBudget } from 'playwright-webxr';
+
+const report = JSON.parse(readFileSync('out/quest3s-three.json', 'utf8'));
+test.use({ xrPerformanceProfile: report, viewport: report.framebuffer, deviceScaleFactor: 1 });
+console.log(quest3sBudget(report)); // calibrated totals and four fixed Three.js limits
+```
+
+The actual framebuffer must match the capture. Each `budget` entry overrides
+that limit only. To change the margin on any WebGL app, pass the two totals.
+
+```js
+const { drawCalls, triangles } = quest3sBudget(report, { headroom: 0.4 });
+await xr.benchmark({ budget: { drawCalls, triangles } });
+```
+
+#### Short grid calibration
+
+Without `--three` the probe draws a simple grid into both eyes with antialiasing off. It
+requests 72 Hz once the first XR frames arrive. Quest Browser 158 on a 3S
+can initially report 0 Hz and set a WebGL error before the first draw.
+The report records this as `startupError`. Only an initial INVALID_OPERATION
+(1282) followed by a successful pixel check is tolerated. Draw errors fail
+the run. After a light baseline, one series increases submissions with one uniform change
+per draw. Another increases triangles in two draws. Each step warms up for
+18 frames (72 for the baseline) then measures 72 intervals. A step passes
+when mean interval ≤ 1.05 refresh periods, p95 interval < 1.5 periods and
+p95 synchronous submission time ≤ one period (13.89 ms). Each series stops
+at the first failure. The peaks are independent. For each metric the grid
+uses the smaller of its highest passing step and the reference scene count
+before reserving headroom. This also applies to older grid reports.
+
+#### Desktop verification
+
+To exercise the same scene on your desktop, run this repository's optional
+replay with a hardware GPU. Software rendering can be prohibitively slow.
+
+```sh
+QUEST3S_CALIBRATION=out/quest3s-three.json XR_GPU=vulkan PW_CHANNEL=chrome \
+  npm test -- tests/device-perf.spec.mjs -g 'replay a Quest'
+```
+
+This example selects ANGLE Vulkan. Use `XR_GPU=hardware` for Chrome's
+default backend on other systems. The gallery test checks a scene inside
+the budget and verifies separate draw and triangle violations. With a grid
+capture the test prints the renderer and p95 timings side by side and
+attaches the measurements to the Playwright report.
+
+#### What the checks cover
+
+`benchmark({ frames = 120, warmupFrames = 30, timeout = 20000, sessionId?, budget?, adaptive = false })`
+returns `mean`, `p50`, `p95` (nearest rank) and `max` for each available metric,
+plus the session ID, frame count, target device/rate, framebuffer and limits.
+All bounds are inclusive.
+
+| Budget key | Statistic | Scope |
+| --- | --- | --- |
+| `drawCalls` | `drawCalls.max` | Logical WebGL submissions across both eyes |
+| `triangles` | `triangles.max` | Submitted triangles including instances, strips and fans |
+| [Three.js effects](#skinning-and-shadow-budgets) | Each field's `max` | Observed Three.js skinning and shadow passes |
+| `cpuTimeMs` | `cpuTime.p95` | Host wall time inside synchronous XR callbacks, including driver waits and instrumentation |
+| `frameIntervalMs` | `frameInterval.p95` | Host XR callback interval, independent of the nominal rate |
+
+The counters observe WebGL 1/2 draws on the IWER base-layer context during
+XR callbacks, including ANGLE instancing and individual WEBGL_multi_draw
+subdraws. They count submitted primitives before clipping, including
+degenerates, and ignore primitive restart. Clears can legitimately yield
+zero draws. Check scene readiness separately. Workers, WebGPU, asynchronous
+work after a callback returns, other contexts and compositor layers are
+outside this measurement. A missing callback, lost context, timeout or
+session change fails the measurement.
+
+A pass cannot guarantee 72 FPS. Shader cost, texture bandwidth, overdraw,
+thermal throttling and compositor drops require on-device verification.
+Check a representative session with [Meta's WebXR performance tools](https://developers.meta.com/vr/documentation/web/webxr-perf-tools/).
 
 ### Diagnostics
 

@@ -1,10 +1,11 @@
 {
   "name": "playwright-webxr",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Playwright fixture for testing WebXR apps in CI via IWER (no headset required)",
   "main": "./src/index.mjs",
   "scripts": {
-    "test": "playwright test"
+    "test": "playwright test",
+    "calibrate:quest3s": "node scripts/device-perf/server.mjs"
   },
   "keywords": [
     "playwright",
@@ -20,6 +21,7 @@
   "files": [
     "src",
     "examples",
+    "scripts/device-perf",
     "llms.txt"
   ],
   "dependencies": {
@@ -30,6 +32,7 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.62.0",
+    "three": "0.183.2",
     "webxr-layers-polyfill": "^1.1.0"
   },
   "exports": {

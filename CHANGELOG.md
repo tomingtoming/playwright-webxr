@@ -1,6 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 — 2027-01-01
+
+### Added
+
+- Three.js benchmarks count `skinnedDrawCalls` across eyes and shadow passes. The Quest 3S adaptive budget uses this count alongside skinned vertices to estimate mixed workloads. The planning helper reports the mix constraint and estimates the count when omitted.
+- `quest3sRemainingBudget(frame)` estimates additional skinning and shadow work for one stereo frame. Three.js benchmarks report minimum remaining counts and limiting frames. Enable `adaptive: true` to enforce the measured workload model with 30% headroom. Existing fixed checks remain the default.
+- Opt-in Quest 3S performance budgets. `xr.benchmark()` measures XR callback time, interval, WebGL submissions and triangles and fails on exceeded limits.
+- `npm run calibrate:quest3s` records a hardware workload sweep. Pass the saved report to `xrPerformanceProfile` to check both counts automatically. `quest3sBudget()` adjusts the margin. An optional desktop replay compares the same loads.
+- Three.js WebGLRenderer performance checks now include `skinnedVertices`, `shadowDrawCalls`, `shadowTriangles` and `shadowMapPixels`. The preset and calibration reports use fixed limits from one Quest 3S trial. The new metrics are `null` when Three.js rendering is unobserved. Explicit effect checks then fail.
+- `--three` runs the Three.js 0.183.2 gallery on Quest 3S and records 65 stages. Use the resulting JSON directly with `xrPerformanceProfile`.
+
+### Changed
+
+- The adaptive model accounts for submission overhead in smaller mixed workloads. Regression tests replay 50 measured Quest 3S configurations at zero and 30% reserve.
+
+- The opt-in `'quest3s'` preset now enforces 719 draws and 734,008 triangles per stereo frame automatically. Existing grid calibrations are bounded by the measured gallery pair before headroom. Per-key overrides still take precedence.
+
+### Upgrade
+
+- Projects using `^0.7.0` need to update their dependency range to select 0.8.0. Performance instrumentation requires an explicit `xrPerformanceProfile`. Set `adaptive: true` on the benchmark to enforce the mixed workload estimate.
 
 ### Documentation
 
