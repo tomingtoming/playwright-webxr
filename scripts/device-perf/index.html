@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quest 3S calibration · playwright-webxr</title>
+<style>
+  :root { color-scheme: dark; background: #0b2029; color: #effafc; font: 21px/1.5 system-ui, sans-serif; }
+  body { margin: 8vh auto; max-width: 35rem; padding: 0 2rem; }
+  small { color: #7ee0d8; font-weight: 600; }
+  h1 { font-size: 2rem; margin: .4rem 0; }
+  button { background: #93f0de; color: #0b2029; border: 0; border-radius: .5rem; font: inherit; font-weight: 600; padding: .7rem 1.3rem; }
+  button:disabled { opacity: .6; }
+  #status { white-space: pre-wrap; }
+</style>
+<small>playwright-webxr &nbsp; / &nbsp; 72 Hz</small>
+<h1>Quest 3S calibration</h1>
+<p>Use a Quest 3S. Stay seated and keep the headset on. <span id="workload"></span></p>
+<p>The local server saves frame timings, framebuffer dimensions, renderer and browser user agent. No tracking data is sent.</p>
+<button id="start" disabled>Start on Quest 3S</button>
+<p id="status" role="status">Loading…</p>
+<script type="module">
+  import { probe, instructions } from './probe.mjs';
+  document.querySelector('#workload').textContent = instructions;
+  const status = document.querySelector('#status');
+  const button = document.querySelector('#start');
+  if (!navigator.xr) {
+    status.textContent = 'WebXR requires Quest Browser and HTTPS or localhost.';
+  } else {
+    status.textContent = 'Ready';
+    button.disabled = false;
+    // Also accept a hardware key when the tester is at the USB host.
+    window.addEventListener('keydown', event => {
+      if (event.key === 'F8' && event.isTrusted && !event.repeat &&
+          document.hasFocus() && document.visibilityState === 'visible' && !button.disabled) {
+        event.preventDefault();
+        button.click();
+      }
+    });
+    button.onclick = async () => {
+      button.disabled = true;
+      status.textContent = 'Measuring…';
+      try {
+        const report = await probe();
+        const response = await fetch('result', {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(report),
+        });
+        if (!response.ok) throw new Error(await response.text());
+        const { drawCalls, triangles } = await response.json();
+        status.textContent = `Saved. You can take the headset off.\nSuggested limits per frame with 30% headroom\n${drawCalls} draws · ${triangles} triangles`;
+      } catch (error) {
+        status.textContent = 'Failed. ' + error.message;
+        button.disabled = false;
+      }
+    };
+  }
+</script>
+</html>

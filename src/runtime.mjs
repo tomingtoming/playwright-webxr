@@ -1,10 +1,11 @@
 // This function is serialized into the page, after IWER in the same init script.
-export function installRuntime({ deviceName, stereoEnabled, ipd, versions }) {
+export function installRuntime({ deviceName, stereoEnabled, ipd, versions, targetHz }) {
   const originalUserAgent = navigator.userAgent;
   const { XRDevice } = globalThis.IWER;
   const config = globalThis.IWER[deviceName];
   if (!config) throw new Error(`Unknown IWER device profile: ${deviceName}`);
-  const device = new XRDevice(config);
+  // Set only the nominal rate exposed to apps. Host RAF cadence is independent.
+  const device = new XRDevice(targetHz ? { ...config, internalNominalFrameRate: targetHz } : config);
   // Headless Chromium exposes a native stub; IWER must replace it.
   device.installRuntime({ forceInstall: true });
   device.stereoEnabled = stereoEnabled;
@@ -44,6 +45,7 @@ export function installRuntime({ deviceName, stereoEnabled, ipd, versions }) {
     const context = getContext.apply(this, args);
     if (context && ['webgl', 'webgl2', 'experimental-webgl'].includes(args[0])) {
       contexts.set(this, context);
+      state.benchmark?.observeContext(context);
     }
     return context;
   };
@@ -63,6 +65,7 @@ export function installRuntime({ deviceName, stereoEnabled, ipd, versions }) {
     request.sessionId = `session-${request.requestId}`;
     const record = { ...request, ended: false };
     sessions.set(session, record);
+    state.benchmark?.observeSession(session);
     log('granted', mode, request);
     // Register before handing the session to the app, preserving the end probe.
     session.addEventListener('end', () => {

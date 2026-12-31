@@ -16,6 +16,11 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import { captureCanvas, installRuntime, readDiagnostics, readXRState, runInputScript, runSessionOperation } from './runtime.mjs';
 import { composePose, invertPose, poseFromMatrix, quatMultiply, rotateVector, transformPoint } from './pose.mjs';
+import { installBenchmark, runBenchmark } from './benchmark.mjs';
+import { benchmarkPolicy, benchmarkResult, checkBudget, quest3sBudget, TARGET_HZ } from './performance.mjs';
+
+export { quest3sBudget };
+export { quest3sRemainingBudget } from './remaining-budget.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -39,7 +44,9 @@ const HANDS = ['left', 'right'];
 const FLICK = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
 
 export class XRHandle {
-  constructor(page, { lateUrl = null } = {}) {
+  constructor(page, { lateUrl = null, performanceProfile = null } = {}) {
+    this.performanceProfile = performanceProfile;
+    this.performanceBudget = performanceProfile === null ? {} : quest3sBudget(performanceProfile);
     this.page = page;
     this.lateUrl = lateUrl;
   }
@@ -193,6 +200,24 @@ export class XRHandle {
       const record = session && globalThis.__pwWebXR?.sessions.get(session);
       return session && !record?.ended ? (record?.mode ?? 'unknown-session') : null;
     });
+  }
+
+  /** Sample synchronous XR callbacks and enforce any configured upper limits. */
+  async benchmark({ frames = 120, warmupFrames = 30, timeout = 20_000, sessionId, budget, adaptive = false } = {}) {
+    if (this.performanceProfile === null) throw new Error("benchmark: set xrPerformanceProfile to 'quest3s' or a calibration before navigation");
+    checkTimeout(timeout);
+    checkSessionId(sessionId);
+    if (!Number.isSafeInteger(frames) || frames < 1) throw new Error('frames must be a positive safe integer');
+    if (!Number.isSafeInteger(warmupFrames) || warmupFrames < 0) throw new Error('warmupFrames must be a non-negative safe integer');
+    if (budget !== undefined) checkBudget(budget);
+    const policy = benchmarkPolicy(this.performanceProfile, this.performanceBudget, adaptive);
+    const overrides = { ...budget };
+    const data = await this.evaluate(runBenchmark, { frames, warmupFrames, timeout, sessionId });
+    const size = this.performanceProfile.framebuffer;
+    if (size && (size.width !== data.framebuffer.width || size.height !== data.framebuffer.height)) {
+      throw new Error(`benchmark: expected calibrated framebuffer ${size.width}x${size.height}, got ${data.framebuffer.width}x${data.framebuffer.height}. Set viewport to the calibration framebuffer and deviceScaleFactor to 1`);
+    }
+    return benchmarkResult(data, policy, overrides);
   }
 
   /** Sample the active session, selected canvas, GPU and base-layer eye viewports. */
@@ -762,11 +787,17 @@ function checkSessionId(sessionId) {
 
 export const test = base.extend({
   xrDeviceName: ['metaQuest3', { option: true }],
-  xrStereoEnabled: [false, { option: true }],
-  // null selects 0 for mono, 0.064 m for stereo; explicit values are preserved.
+  xrPerformanceProfile: [null, { option: true }],
+  xrStereoEnabled: [async ({ xrPerformanceProfile }, use) => {
+    await use(xrPerformanceProfile !== null);
+  }, { option: true }],
+  // null selects 0 for mono, 0.064 m for stereo or 0.063 m for Quest 3S.
   xrIpd: [null, { option: true }],
-  xr: async ({ page, xrDeviceName, xrStereoEnabled, xrIpd }, use) => {
-    const ipd = xrIpd ?? (xrStereoEnabled ? 0.064 : 0);
+  xr: async ({ page, xrDeviceName, xrStereoEnabled, xrIpd, xrPerformanceProfile }, use) => {
+    const profiling = xrPerformanceProfile !== null;
+    if (profiling && !xrStereoEnabled) throw new Error('Quest 3S performance tests require xrStereoEnabled');
+    if (profiling && xrDeviceName !== 'metaQuest3') throw new Error('Quest 3S performance tests require the metaQuest3 IWER profile');
+    const ipd = xrIpd ?? (profiling ? XR_DEVICE_SPECS.quest3s.ipd : xrStereoEnabled ? 0.064 : 0);
     if (typeof xrStereoEnabled !== 'boolean') throw new Error('xrStereoEnabled must be a boolean');
     if (!Number.isFinite(ipd) || ipd < 0) throw new Error('xrIpd must be a non-negative finite number in meters');
     const versions = {
@@ -774,14 +805,16 @@ export const test = base.extend({
       iwer: require('iwer/package.json').version,
     };
     const source = await fs.readFile(require.resolve('iwer/build/iwer.min.js'), 'utf8');
-    const options = { deviceName: xrDeviceName, stereoEnabled: xrStereoEnabled, ipd, versions };
+    const options = { deviceName: xrDeviceName, stereoEnabled: xrStereoEnabled, ipd, versions,
+      targetHz: profiling ? TARGET_HZ : undefined };
     // Playwright does not define ordering across separate addInitScript calls.
     // addInitScript only reaches documents loaded from now on; remember a
     // late request so a missing runtime can be explained instead of guessed.
     const url = page.url();
     const lateUrl = url && url !== 'about:blank' ? url : null;
-    await page.addInitScript({ content: `${source}\n;(${installRuntime.toString()})(${JSON.stringify(options)});` });
-    await use(new XRHandle(page, { lateUrl }));
+    const instrumentation = profiling ? `;globalThis.__pwWebXR.benchmark = (${installBenchmark.toString()})();` : '';
+    await page.addInitScript({ content: `${source}\n;(${installRuntime.toString()})(${JSON.stringify(options)});${instrumentation}` });
+    await use(new XRHandle(page, { lateUrl, performanceProfile: xrPerformanceProfile }));
   },
 });
 

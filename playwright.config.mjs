@@ -12,7 +12,8 @@ export default defineConfig({
     viewport: { width: 960, height: 540 },
     launchOptions: {
       // Software WebGL path proven by IWER's own CI, Babylon.js and VTK
-      args: process.env.XR_GPU === 'hardware' ? [] : [
+      args: process.env.XR_GPU === 'vulkan' ? ['--use-angle=vulkan'] :
+        process.env.XR_GPU === 'hardware' ? [] : [
         '--use-gl=angle',
         '--use-angle=swiftshader',
         '--enable-unsafe-swiftshader',
